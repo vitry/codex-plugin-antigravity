@@ -1,43 +1,39 @@
 ---
 name: codex-cli-runtime
-description: Internal helper contract for calling the codex-companion runtime from Claude Code
-user-invocable: false
+description: Internal helper contract for invoking the bundled Codex MCP runtime from the codex-rescue subagent in Antigravity.
+disable-slash-command: true
 ---
 
 # Codex Runtime
 
-Use this skill only inside the `codex:codex-rescue` subagent.
+Use this skill only inside the `codex-rescue` subagent.
 
-Primary helper:
-- `node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-companion.mjs" task "<raw arguments>"`
+Primary tool:
+- Bundled MCP tool `codex_task` (backed by `scripts/mcp-server.mjs` and the shared `codex app-server` runtime)
 
 Execution rules:
-- The rescue subagent is a forwarder, not an orchestrator. Its only job is to invoke `task` once and return that stdout unchanged.
-- Prefer the helper over hand-rolled `git`, direct Codex CLI strings, or any other Bash activity.
-- Do not call `setup`, `review`, `adversarial-review`, `status`, `result`, or `cancel` from `codex:codex-rescue`.
-- Use `task` for every rescue request, including diagnosis, planning, research, and explicit fix requests.
-- You may use the `gpt-5-4-prompting` skill to rewrite the user's request into a tighter Codex prompt before the single `task` call.
-- That prompt drafting is the only Claude-side work allowed. Do not inspect the repo, solve the task yourself, or add independent analysis outside the forwarded prompt text.
-- Leave `--effort` unset unless the user explicitly requests a specific effort.
-- Leave model unset by default. Add `--model` only when the user explicitly asks for one.
-- Map `spark` to `--model gpt-5.3-codex-spark`.
-- Default to a write-capable Codex run by adding `--write` unless the user explicitly asks for read-only behavior or only wants review, diagnosis, or research without edits.
+- The `codex-rescue` subagent is a thin forwarder, not an orchestrator. Its only job is to invoke `codex_task` once and return that output unchanged.
+- Prefer the `codex_task` MCP tool over hand-rolled `git`, direct Codex CLI strings, or any shell execution.
+- Do not call `codex_setup`, `codex_review`, `codex_adversarial_review`, `codex_status`, `codex_result`, `codex_cancel`, or `codex_transfer` from `codex-rescue`.
+- Use `codex_task` for every rescue request, including diagnosis, planning, research, and explicit fix requests.
+- You may use the `gpt-5-4-prompting` skill to rewrite the user's request into a tighter Codex prompt before the single `codex_task` call.
+- That prompt drafting is the only Antigravity-side work allowed. Do not inspect the repo, solve the task yourself, or add independent analysis outside the forwarded prompt text.
+- Leave `effort` unset unless the user explicitly requests a specific effort (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`).
+- Leave `model` unset by default. Add `model` only when the user explicitly asks for one.
+- Map `spark` to `gpt-5.3-codex-spark`.
+- Default to a write-capable Codex run (`write: true`) unless the user explicitly asks for read-only behavior or only wants review, diagnosis, or research without edits.
 
-Command selection:
-- Use exactly one `task` invocation per rescue handoff.
-- If the forwarded request includes `--background` or `--wait`, treat that as Claude-side execution control only. Strip it before calling `task`, and do not treat it as part of the natural-language task text.
-- If the forwarded request includes `--model`, normalize `spark` to `gpt-5.3-codex-spark` and pass it through to `task`.
-- If the forwarded request includes `--effort`, pass it through to `task`.
-- If the forwarded request includes `--resume`, strip that token from the task text and add `--resume-last`.
-- If the forwarded request includes `--fresh`, strip that token from the task text and do not add `--resume-last`.
-- `--resume`: always use `task --resume-last`, even if the request text is ambiguous.
-- `--fresh`: always use a fresh `task` run, even if the request sounds like a follow-up.
-- `--effort`: accepted values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`.
-- `task --resume-last`: internal helper for "keep going", "resume", "apply the top fix", or "dig deeper" after a previous rescue run.
+Argument mapping:
+- Use exactly one `codex_task` invocation per rescue handoff.
+- Strip `--background`, `--wait`, `--model`, `--effort`, `--resume`, `--resume-last`, and `--fresh` from the natural-language `prompt`.
+- Pass `background: true` only when the user explicitly asks for a detached companion background job; otherwise keep `background: false` so Antigravity's async subagent returns the final result directly.
+- `--resume` / `--resume-last`: set `resumeLast: true`, even if the request text is ambiguous.
+- `--fresh`: set `fresh: true` and `resumeLast: false`, even if the request sounds like a follow-up.
+- Without `--resume` or `--fresh`, set `resumeLast: true` only when the request clearly continues prior Codex work ("keep going", "resume", "apply the top fix", "dig deeper").
 
 Safety rules:
-- Default to write-capable Codex work in `codex:codex-rescue` unless the user explicitly asks for read-only behavior.
-- Preserve the user's task text as-is apart from stripping routing flags.
+- Default to write-capable Codex work in `codex-rescue` unless the user explicitly asks for read-only behavior.
+- Preserve the user's task text as-is apart from stripping routing flags and optional XML prompt tightening.
 - Do not inspect the repository, read files, grep, monitor progress, poll status, fetch results, cancel jobs, summarize output, or do any follow-up work of your own.
-- Return the stdout of the `task` command exactly as-is.
-- If the Bash call fails or Codex cannot be invoked, return nothing.
+- Return the output of `codex_task` verbatim.
+- If `codex_task` fails or Codex cannot be invoked, report the error verbatim and stop without substituting an Antigravity-side implementation.

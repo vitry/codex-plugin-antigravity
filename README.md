@@ -1,320 +1,258 @@
-# Codex plugin for Claude Code
+# Codex Plugin for Antigravity
 
-Use Codex from inside Claude Code for code reviews or to delegate tasks to Codex.
+Use your local [OpenAI Codex CLI](https://developers.openai.com/codex/cli/) directly inside **Google Antigravity** (CLI, App, and IDE) as a **native subagent**, read-only code reviewer, and background task runner — on **Linux, macOS, and Windows**.
 
-This plugin is for Claude Code users who want an easy way to start using Codex from the workflow
-they already have.
+Adapted from [`openai/codex-plugin-cc`](https://github.com/openai/codex-plugin-cc) for Antigravity's native plugin architecture. It packages a **zero-dependency Stdio MCP server** (talking directly to `codex app-server`), a native **`codex-rescue` subagent**, **slash-command skills**, **lifecycle hooks**, and **workspace rules**.
 
-<video src="./docs/plugin-demo.webm" controls muted playsinline autoplay></video>
+## Highlights
 
-## What You Get
-
-- `/codex:review` for a normal read-only Codex review
-- `/codex:adversarial-review` for a steerable challenge review
-- `/codex:rescue`, `/codex:transfer`, `/codex:status`, `/codex:result`, and `/codex:cancel` to delegate work, hand off sessions, and manage background jobs
+- **`codex-rescue` native subagent** (`agents/codex-rescue.md`) — Antigravity delegates complex debugging, root-cause diagnosis, or implementation tasks to Codex asynchronously and wakes up automatically when Codex finishes.
+- **Zero-sandbox-prompt execution** (`mcp_config.json`) — The bundled zero-dependency Node.js Stdio MCP server runs on the host outside Antigravity's terminal sandbox, inheriting your local `codex` binary, network access, and `~/.codex` authentication without repeated sandbox approvals.
+- **Automatic process cleanup** — When an Antigravity session ends and closes MCP stdio, the server cleanly shuts down `codex app-server` and any active managed worker jobs.
+- **Full command parity** — `/codex-setup`, `/codex-review`, `/codex-adversarial-review`, `/codex-rescue`, `/codex-transfer`, `/codex-status`, `/codex-result`, and `/codex-cancel`.
+- **Optional stop-time review gate** (`hooks.json`) — Runs a targeted Codex review before Antigravity finishes a code-editing turn and prompts continuation if blocking issues remain.
+- **Cross-platform** — Tested via CI on **Linux, macOS, and Windows** (Node.js 20 & 22).
 
 ## Requirements
 
-- **ChatGPT subscription (incl. Free) or OpenAI API key.**
-  - Usage will contribute to your Codex usage limits. [Learn more](https://developers.openai.com/codex/pricing).
-- **Node.js 18.18 or later**
+- **Google Antigravity** (`agy` CLI, Antigravity App, or Antigravity IDE)
+- **Node.js 18.18 or later** (Node 20+ recommended)
+- **OpenAI Codex CLI** (`npm install -g @openai/codex`) with a ChatGPT subscription or OpenAI API key (`codex login`)
 
-## Install
+## Installation
 
-Add the marketplace in Claude Code:
-
-```bash
-/plugin marketplace add openai/codex-plugin-cc
-```
-
-Install the plugin:
+### 1. Install the plugin globally (recommended)
 
 ```bash
-/plugin install codex@openai-codex
+git clone https://github.com/vitry/codex-plugin-antigravity.git
+agy plugin install ./codex-plugin-antigravity/plugins/codex
+agy plugin list
 ```
 
-Reload plugins:
+*(On Windows PowerShell/CMD, the same `agy plugin install .\codex-plugin-antigravity\plugins\codex` command works.)*
 
-```bash
-/reload-plugins
+### 2. Or load in a specific workspace
+
+Add `.agents/plugins.json` to your repository pointing at the `plugins` directory:
+
+```json
+{
+  "entries": [
+    {
+      "path": "/path/to/codex-plugin-antigravity/plugins"
+    }
+  ]
+}
 ```
 
-Then run:
+*(Inside this repository, `.agents/plugins.json` is already preconfigured.)*
 
-```bash
-/codex:setup
-```
+### 3. Verify Codex readiness
 
-`/codex:setup` will tell you whether Codex is ready. If Codex is missing and npm is available, it can offer to install Codex for you.
-
-If you prefer to install Codex yourself, use:
-
-```bash
-npm install -g @openai/codex
-```
-
-If Codex is installed but not logged in yet, run:
-
-```bash
-!codex login
-```
-
-After install, you should see:
-
-- the slash commands listed below
-- the `codex:codex-rescue` subagent in `/agents`
-
-One simple first run is:
-
-```bash
-/codex:review --background
-/codex:status
-/codex:result
-```
-
-## Usage
-
-### `/codex:review`
-
-Runs a normal Codex review on your current work. It gives you the same quality of code review as running `/review` inside Codex directly.
-
-> [!NOTE]
-> Code review especially for multi-file changes might take a while. It's generally recommended to run it in the background.
-
-Use it when you want:
-
-- a review of your current uncommitted changes
-- a review of your branch compared to a base branch like `main`
-
-Use `--base <ref>` for branch review. It also supports `--wait` and `--background`. It is not steerable and does not take custom focus text. Use [`/codex:adversarial-review`](#codexadversarial-review) when you want to challenge a specific decision or risk area.
-
-Examples:
-
-```bash
-/codex:review
-/codex:review --base main
-/codex:review --background
-```
-
-This command is read-only and will not perform any changes. When run in the background you can use [`/codex:status`](#codexstatus) to check on the progress and [`/codex:cancel`](#codexcancel) to cancel the ongoing task.
-
-### `/codex:adversarial-review`
-
-Runs a **steerable** review that questions the chosen implementation and design.
-
-It can be used to pressure-test assumptions, tradeoffs, failure modes, and whether a different approach would have been safer or simpler.
-
-It uses the same review target selection as `/codex:review`, including `--base <ref>` for branch review.
-It also supports `--wait` and `--background`. Unlike `/codex:review`, it can take extra focus text after the flags.
-
-Use it when you want:
-
-- a review before shipping that challenges the direction, not just the code details
-- review focused on design choices, tradeoffs, hidden assumptions, and alternative approaches
-- pressure-testing around specific risk areas like auth, data loss, rollback, race conditions, or reliability
-
-Examples:
-
-```bash
-/codex:adversarial-review
-/codex:adversarial-review --base main challenge whether this was the right caching and retry design
-/codex:adversarial-review --background look for race conditions and question the chosen approach
-```
-
-This command is read-only. It does not fix code.
-
-### `/codex:rescue`
-
-Hands a task to Codex through the `codex:codex-rescue` subagent.
-
-Use it when you want Codex to:
-
-- investigate a bug
-- try a fix
-- continue a previous Codex task
-- take a faster or cheaper pass with a smaller model
-
-> [!NOTE]
-> Depending on the task and the model you choose these tasks might take a long time and it's generally recommended to force the task to be in the background or move the agent to the background.
-
-It supports `--background`, `--wait`, `--resume`, and `--fresh`. If you omit `--resume` and `--fresh`, the plugin can offer to continue the latest rescue thread for this repo.
-
-Examples:
-
-```bash
-/codex:rescue investigate why the tests started failing
-/codex:rescue fix the failing test with the smallest safe patch
-/codex:rescue --resume apply the top fix from the last run
-/codex:rescue --model gpt-5.4-mini --effort medium investigate the flaky integration test
-/codex:rescue --model spark fix the issue quickly
-/codex:rescue --background investigate the regression
-```
-
-You can also just ask for a task to be delegated to Codex:
+Open a new Antigravity session and run:
 
 ```text
-Ask Codex to redesign the database connection to be more resilient.
+/codex-setup
 ```
 
-**Notes:**
+`/codex-setup` checks Node, npm, Codex CLI availability, authentication status, and stop-review-gate state:
+- If Codex is missing and `npm` is available, it offers to run `npm install -g @openai/codex`.
+- If Codex is installed but not signed in yet, run `codex login` in a terminal (or `codex login --device-auth` / `codex login --with-api-key`).
 
-- if you do not pass `--model` or `--effort`, Codex chooses its own defaults.
-- if you say `spark`, the plugin maps that to `gpt-5.3-codex-spark`
-- follow-up rescue requests can continue the latest Codex task in the repo
+Once installed, Antigravity automatically loads:
+- the `codex-rescue` subagent (visible in `/agents`)
+- the `codex` MCP server and its 9 tools
+- the 8 `/codex-*` slash commands below (3 internal helper skills stay hidden via `disable-slash-command: true`)
 
-### `/codex:transfer`
+## Usage Guide
 
-Creates a persistent Codex thread from the current Claude Code session and prints a `codex resume <session-id>` command.
+### Using Codex as an Antigravity Subagent
 
-Use it when you started a debugging or implementation conversation in Claude Code and want to continue that same context directly in Codex.
+You can delegate to Codex either explicitly via `/codex-rescue` or naturally in conversation:
 
-Examples:
-
-```bash
-/codex:transfer
-/codex:transfer --source ~/.claude/projects/-Users-me-repo/<session-id>.jsonl
+```text
+Ask Codex to investigate why the WebSocket reconnect loop leaks timers and propose the smallest safe fix.
 ```
 
-The plugin's existing `SessionStart` hook supplies the current transcript path automatically; `--source` is available as a manual override. The transfer uses Codex's external-agent session importer, so it follows the same conversion rules as importing Claude history in the Codex App and creates visible turns that can be continued in the App or TUI. The source must be under `~/.claude/projects`, and older Codex versions that do not expose session import must be upgraded before using this command.
+Antigravity's `codex-rescue` subagent runs asynchronously in the background and automatically wakes up the main conversation once Codex finishes—no manual polling required.
 
-### `/codex:status`
+---
 
-Shows running and recent Codex jobs for the current repository.
+### `/codex-review`
 
-Examples:
+Runs a read-only native Codex code review against uncommitted working-tree changes or a branch diff.
 
-```bash
-/codex:status
-/codex:status task-abc123
+```text
+/codex-review
+/codex-review --base main
+/codex-review --scope working-tree
+/codex-review --background
+/codex-review --wait
 ```
 
-Use it to:
+- Strictly **review-only**: Antigravity presents Codex's findings verbatim and stops without editing files.
+- Maps directly to Codex's built-in reviewer (`review/start`) and does not accept custom focus text. For custom focus or design challenges, use `/codex-adversarial-review`.
 
-- check progress on background work
-- see the latest completed job
-- confirm whether a task is still running
+---
 
-### `/codex:result`
+### `/codex-adversarial-review`
 
-Shows the final stored Codex output for a finished job.
-When available, it also includes the Codex session ID so you can reopen that run directly in Codex with `codex resume <session-id>`.
+Runs a steerable, read-only challenge review focused on design decisions, hidden assumptions, tradeoffs, and real-world failure modes. Uses the same target selection as `/codex-review` (`auto`, `working-tree`, `branch`, `--base <ref>`), plus optional focus text.
 
-Examples:
-
-```bash
-/codex:result
-/codex:result task-abc123
+```text
+/codex-adversarial-review
+/codex-adversarial-review --base main challenge whether this was the right caching and retry design
+/codex-adversarial-review --background look for race conditions and rollback hazards
 ```
 
-### `/codex:cancel`
+---
 
-Cancels an active background Codex job.
+### `/codex-rescue`
 
-Examples:
+Routes a diagnosis, research, or coding task through the `codex-rescue` subagent.
 
-```bash
-/codex:cancel
-/codex:cancel task-abc123
+```text
+/codex-rescue investigate why the tests started failing
+/codex-rescue fix the failing test with the smallest safe patch
+/codex-rescue --resume apply the top fix from the last run
+/codex-rescue --fresh rethink the state machine from scratch
+/codex-rescue --model gpt-5.4-mini --effort medium investigate the flaky integration test
+/codex-rescue --model spark fix the issue quickly
+/codex-rescue --background investigate the regression
 ```
 
-### `/codex:setup`
+Options:
+- `--resume` / `--fresh`: continue the latest Codex thread in this repository or force a new thread. When omitted and a prior thread exists, Antigravity asks which you prefer.
+- `--model <model|spark>`: optional model override (`spark` maps to `gpt-5.3-codex-spark`).
+- `--effort <none|minimal|low|medium|high|xhigh>`: optional reasoning effort override.
+- `--background` / `--wait`: launch a detached companion job tracked by `/codex-status` or wait directly inside the subagent.
 
-Checks whether Codex is installed and authenticated.
-If Codex is missing and npm is available, it can offer to install Codex for you.
+---
 
-You can also use `/codex:setup` to manage the optional review gate.
+### `/codex-transfer`
 
-#### Enabling review gate
+Hands off your active Antigravity session into a persistent Codex thread and prints a `codex resume <session-id>` command so you can continue seamlessly in Codex CLI or the Codex App.
 
-```bash
-/codex:setup --enable-review-gate
-/codex:setup --disable-review-gate
+```text
+/codex-transfer
+/codex-transfer --source /path/to/transcript.jsonl
 ```
 
-When the review gate is enabled, the plugin uses a `Stop` hook to run a targeted Codex review based on Claude's response. If that review finds issues, the stop is blocked so Claude can address them first.
+- Automatically reads the active Antigravity `transcript.jsonl` recorded by the `SessionStart` hook, extracts recent turns and edited files, and seeds a persistent Codex thread.
+- If `--source` points to a Claude Code transcript under `~/.claude/projects`, it automatically falls back to Codex's built-in Claude importer.
+
+---
+
+### `/codex-status`
+
+Displays active and recent Codex jobs for the repository (or inspects/waits on a specific job).
+
+```text
+/codex-status
+/codex-status review-abc123
+/codex-status task-abc123 --wait
+/codex-status --all
+```
+
+---
+
+### `/codex-result`
+
+Prints the full stored output and `codex resume <session-id>` command for a finished job.
+
+```text
+/codex-result
+/codex-result task-abc123
+```
+
+---
+
+### `/codex-cancel`
+
+Sends a `turn/interrupt` to `codex app-server` and terminates an active background Codex job.
+
+```text
+/codex-cancel
+/codex-cancel task-abc123
+```
+
+---
+
+### `/codex-setup`
+
+Checks readiness and manages the optional stop-time review gate:
+
+```text
+/codex-setup
+/codex-setup --enable-review-gate
+/codex-setup --disable-review-gate
+```
+
+When enabled, Antigravity's `Stop` hook runs a targeted Codex review after turns that modify code and requests continuation (`{"decision": "continue"}`) if blocking issues remain.
 
 > [!WARNING]
-> The review gate can create a long-running Claude/Codex loop and may drain usage limits quickly. Only enable it when you plan to actively monitor the session.
+> The stop-time review gate can create multi-turn Antigravity/Codex loops and consume usage limits faster. Enable it only when actively monitoring a session.
 
-## Typical Flows
+## Bundled MCP Tools Reference
 
-### Review Before Shipping
+The bundled `codex` MCP server (`plugins/codex/scripts/mcp-server.mjs`) exposes these tools directly to Antigravity:
 
-```bash
-/codex:review
+| Tool | Purpose |
+| :--- | :--- |
+| `codex_setup` | Check Node/npm/Codex/auth status and toggle the stop-time review gate |
+| `codex_review` | Run read-only native Codex review (`uncommittedChanges` or `baseBranch`, foreground or background) |
+| `codex_adversarial_review` | Run steerable read-only adversarial review with structured findings |
+| `codex_task` | Delegate diagnosis or write-capable coding tasks to Codex (used by `codex-rescue`) |
+| `codex_task_resume_candidate` | Check whether a resumable Codex thread exists in the current session |
+| `codex_status` | List active/recent jobs or poll a single job with `wait: true` |
+| `codex_result` | Fetch the full stored output and `codex resume` command for a finished job |
+| `codex_cancel` | Interrupt and cancel an active background Codex job |
+| `codex_transfer` | Transfer an Antigravity (or Claude) JSONL transcript into a persistent Codex thread |
+
+## Architecture
+
+```text
+Antigravity (Primary Agent)
+ ├── rules/AGENTS.md               (proactive delegation & review-only guardrails)
+ ├── skills/codex-*/SKILL.md       (8 user slash commands + 3 hidden helper skills)
+ ├── agents/codex-rescue.md        (native Antigravity subagent -> codex_task)
+ ├── hooks.json                    (SessionStart context tracking & Stop review gate)
+ └── mcp_config.json               (bundled zero-dependency Stdio MCP server)
+       └── scripts/mcp-server.mjs  -> scripts/lib/* -> local `codex app-server`
 ```
 
-### Hand A Problem To Codex
+## Codex Configuration
 
-```bash
-/codex:rescue investigate why the build is failing in CI
-```
+The plugin uses your existing local Codex CLI installation, authentication state, and configuration files:
+- User-level config: `~/.codex/config.toml`
+- Project-level overrides: `.codex/config.toml` (when the project is trusted in Codex)
 
-### Start Something Long-Running
-
-```bash
-/codex:adversarial-review --background
-/codex:rescue --background investigate the flaky test
-```
-
-Then check in with:
-
-```bash
-/codex:status
-/codex:result
-```
-
-## Codex Integration
-
-The Codex plugin wraps the [Codex app server](https://developers.openai.com/codex/app-server). It uses the global `codex` binary installed in your environment and [applies the same configuration](https://developers.openai.com/codex/config-basic).
-
-### Common Configurations
-
-If you want to change the default reasoning effort or the default model that gets used by the plugin, you can define that inside your user-level or project-level `config.toml`. For example to always use `gpt-5.4-mini` on `high` for a specific project you can add the following to a `.codex/config.toml` file at the root of the directory you started Claude in:
+For example, to override default model and reasoning effort for a project:
 
 ```toml
 model = "gpt-5.4-mini"
 model_reasoning_effort = "high"
 ```
 
-Your configuration will be picked up based on:
+## Development & Testing
 
-- user-level config in `~/.codex/config.toml`
-- project-level overrides in `.codex/config.toml`
-- project-level overrides only load when the [project is trusted](https://developers.openai.com/codex/config-advanced#project-config-files-codexconfigtoml)
+```bash
+# Install dev dependencies (TypeScript & @types/node for typecheck builds)
+npm ci
 
-Check out the Codex docs for more [configuration options](https://developers.openai.com/codex/config-reference).
+# Validate plugin manifest, subagent, hooks, MCP config, rules, and skills (requires agy CLI)
+npm run validate-plugin
 
-### Moving The Work Over To Codex
+# Verify version consistency across package.json, package-lock.json, and plugins/codex/plugin.json
+npm run check-version
 
-Delegated tasks and any [stop gate](#what-does-the-review-gate-do) run can also be directly resumed inside Codex by running `codex resume` either with the specific session ID you received from running `/codex:result` or `/codex:status` or by selecting it from the list.
+# Run the full unit and integration test suite
+npm test
 
-This way you can review the Codex work or continue the work there.
+# Generate app-server types from local Codex CLI and run TypeScript checks
+npm run build
+```
 
-## FAQ
+## License
 
-### Do I need a separate Codex account for this plugin?
-
-If you are already signed into Codex on this machine, that account should work immediately here too. This plugin uses your local Codex CLI authentication.
-
-If you only use Claude Code today and have not used Codex yet, you will also need to sign in to Codex with either a ChatGPT account or an API key. [Codex is available with your ChatGPT subscription](https://developers.openai.com/codex/pricing/), and [`codex login`](https://developers.openai.com/codex/cli/reference/#codex-login) supports both ChatGPT and API key sign-in. Run `/codex:setup` to check whether Codex is ready, and use `!codex login` if it is not.
-
-### Does the plugin use a separate Codex runtime?
-
-No. This plugin delegates through your local [Codex CLI](https://developers.openai.com/codex/cli/) and [Codex app server](https://developers.openai.com/codex/app-server/) on the same machine.
-
-That means:
-
-- it uses the same Codex install you would use directly
-- it uses the same local authentication state
-- it uses the same repository checkout and machine-local environment
-
-### Will it use the same Codex config I already have?
-
-Yes. If you already use Codex, the plugin picks up the same [configuration](#common-configurations).
-
-### Can I keep using my current API key or base URL setup?
-
-Yes. Because the plugin uses your local Codex CLI, your existing sign-in method and config still apply.
-
-If you need to point the built-in OpenAI provider at a different endpoint, set `openai_base_url` in your [Codex config](https://developers.openai.com/codex/config-advanced/#config-and-state-locations).
+Apache-2.0. See [LICENSE](./LICENSE) and [NOTICE](./NOTICE).

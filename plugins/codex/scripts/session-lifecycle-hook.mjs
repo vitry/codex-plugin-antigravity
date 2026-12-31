@@ -3,22 +3,12 @@
 import fs from "node:fs";
 import process from "node:process";
 
-import { terminateProcessTree } from "./lib/process.mjs";
-import { BROKER_ENDPOINT_ENV } from "./lib/app-server.mjs";
-import {
-  clearBrokerSession,
-  LOG_FILE_ENV,
-  loadBrokerSession,
-  PID_FILE_ENV,
-  sendBrokerShutdown,
-  teardownBrokerSession
-} from "./lib/broker-lifecycle.mjs";
-import { loadState, resolveStateFile, saveState } from "./lib/state.mjs";
+import { saveSessionContext } from "./lib/antigravity-session.mjs";
+import { cleanupWorkspaceSession } from "./lib/companion-service.mjs";
 import { TRANSCRIPT_PATH_ENV } from "./lib/claude-session-transfer.mjs";
-import { resolveWorkspaceRoot } from "./lib/workspace.mjs";
+import { SESSION_ID_ENV } from "./lib/tracked-jobs.mjs";
 
-export const SESSION_ID_ENV = "CODEX_COMPANION_SESSION_ID";
-const PLUGIN_DATA_ENV = "CLAUDE_PLUGIN_DATA";
+const LEGACY_PLUGIN_DATA_ENV = "CLAUDE_PLUGIN_DATA";
 
 function readHookInput() {
   const raw = fs.readFileSync(0, "utf8").trim();
@@ -39,83 +29,58 @@ function appendEnvVar(name, value) {
   fs.appendFileSync(process.env.CLAUDE_ENV_FILE, `export ${name}=${shellEscape(value)}\n`, "utf8");
 }
 
-function cleanupSessionJobs(cwd, sessionId) {
-  if (!cwd || !sessionId) {
-    return;
+function resolveHookCwd(input) {
+  if (typeof input.cwd === "string" && input.cwd.trim()) {
+    return input.cwd.trim();
   }
-
-  const workspaceRoot = resolveWorkspaceRoot(cwd);
-  const stateFile = resolveStateFile(workspaceRoot);
-  if (!fs.existsSync(stateFile)) {
-    return;
+  if (Array.isArray(input.workspacePaths) && typeof input.workspacePaths[0] === "string" && input.workspacePaths[0].trim()) {
+    return input.workspacePaths[0].trim();
   }
+  return process.cwd();
+}
 
-  const state = loadState(workspaceRoot);
-  const removedJobs = state.jobs.filter((job) => job.sessionId === sessionId);
-  if (removedJobs.length === 0) {
-    return;
-  }
-
-  for (const job of removedJobs) {
-    const stillRunning = job.status === "queued" || job.status === "running";
-    if (!stillRunning) {
-      continue;
-    }
-    try {
-      terminateProcessTree(job.pid ?? Number.NaN);
-    } catch {
-      // Ignore teardown failures during session shutdown.
-    }
-  }
-
-  saveState(workspaceRoot, {
-    ...state,
-    jobs: state.jobs.filter((job) => job.sessionId !== sessionId)
-  });
+function isAntigravityPayload(input) {
+  return (
+    "conversationId" in input ||
+    "transcriptPath" in input ||
+    "workspacePaths" in input ||
+    "hookEventName" in input
+  );
 }
 
 function handleSessionStart(input) {
-  appendEnvVar(SESSION_ID_ENV, input.session_id);
-  appendEnvVar(TRANSCRIPT_PATH_ENV, input.transcript_path);
-  appendEnvVar(PLUGIN_DATA_ENV, process.env[PLUGIN_DATA_ENV]);
+  const sessionId = input.conversationId ?? input.session_id ?? null;
+  const transcriptPath = input.transcriptPath ?? input.transcript_path ?? null;
+  const cwd = resolveHookCwd(input);
+
+  saveSessionContext(cwd, {
+    conversationId: sessionId,
+    transcriptPath,
+    artifactDirectoryPath: input.artifactDirectoryPath ?? null,
+    cwd,
+    workspacePaths: Array.isArray(input.workspacePaths) ? input.workspacePaths : [cwd],
+    modelName: input.modelName ?? null
+  });
+
+  // Preserve compatibility with legacy env-file hosts when present.
+  appendEnvVar(SESSION_ID_ENV, sessionId);
+  appendEnvVar(TRANSCRIPT_PATH_ENV, transcriptPath);
+  appendEnvVar(LEGACY_PLUGIN_DATA_ENV, process.env[LEGACY_PLUGIN_DATA_ENV]);
+
+  if (isAntigravityPayload(input)) {
+    process.stdout.write("{}\n");
+  }
 }
 
 async function handleSessionEnd(input) {
-  const cwd = input.cwd || process.cwd();
-  const brokerSession =
-    loadBrokerSession(cwd) ??
-    (process.env[BROKER_ENDPOINT_ENV]
-      ? {
-          endpoint: process.env[BROKER_ENDPOINT_ENV],
-          pidFile: process.env[PID_FILE_ENV] ?? null,
-          logFile: process.env[LOG_FILE_ENV] ?? null
-        }
-      : null);
-  const brokerEndpoint = brokerSession?.endpoint ?? null;
-  const pidFile = brokerSession?.pidFile ?? null;
-  const logFile = brokerSession?.logFile ?? null;
-  const sessionDir = brokerSession?.sessionDir ?? null;
-  const pid = brokerSession?.pid ?? null;
-
-  if (brokerEndpoint) {
-    await sendBrokerShutdown(brokerEndpoint);
-  }
-
-  cleanupSessionJobs(cwd, input.session_id || process.env[SESSION_ID_ENV]);
-  teardownBrokerSession({
-    endpoint: brokerEndpoint,
-    pidFile,
-    logFile,
-    sessionDir,
-    pid,
-    killProcess: terminateProcessTree
-  });
-  clearBrokerSession(cwd);
+  const cwd = resolveHookCwd(input);
+  const sessionId = input.conversationId || input.session_id || process.env[SESSION_ID_ENV] || null;
+  await cleanupWorkspaceSession(cwd, sessionId);
 }
 
 async function main() {
   const input = readHookInput();
-  const eventName = process.argv[2] ?? input.hook_event_name ?? "";
+  const eventName = process.argv[2] ?? input.hookEventName ?? input.hook_event_name ?? "";
 
   if (eventName === "SessionStart") {
     handleSessionStart(input);

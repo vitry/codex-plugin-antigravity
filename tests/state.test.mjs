@@ -16,10 +16,38 @@ test("resolveStateDir uses a temp-backed per-workspace directory", () => {
   assert.match(stateDir, new RegExp(`^${os.tmpdir().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
 });
 
-test("resolveStateDir uses CLAUDE_PLUGIN_DATA when it is provided", () => {
+test("resolveStateDir prefers PLUGIN_DATA over CLAUDE_PLUGIN_DATA when both are provided", () => {
+  const workspace = makeTempDir();
+  const agyDataDir = makeTempDir();
+  const legacyDataDir = makeTempDir();
+  const previousAgy = process.env.PLUGIN_DATA;
+  const previousLegacy = process.env.CLAUDE_PLUGIN_DATA;
+  process.env.PLUGIN_DATA = agyDataDir;
+  process.env.CLAUDE_PLUGIN_DATA = legacyDataDir;
+
+  try {
+    const stateDir = resolveStateDir(workspace);
+    assert.equal(stateDir.startsWith(path.join(agyDataDir, "state")), true);
+  } finally {
+    if (previousAgy == null) {
+      delete process.env.PLUGIN_DATA;
+    } else {
+      process.env.PLUGIN_DATA = previousAgy;
+    }
+    if (previousLegacy == null) {
+      delete process.env.CLAUDE_PLUGIN_DATA;
+    } else {
+      process.env.CLAUDE_PLUGIN_DATA = previousLegacy;
+    }
+  }
+});
+
+test("resolveStateDir uses CLAUDE_PLUGIN_DATA when PLUGIN_DATA is unset", () => {
   const workspace = makeTempDir();
   const pluginDataDir = makeTempDir();
+  const previousAgy = process.env.PLUGIN_DATA;
   const previousPluginDataDir = process.env.CLAUDE_PLUGIN_DATA;
+  delete process.env.PLUGIN_DATA;
   process.env.CLAUDE_PLUGIN_DATA = pluginDataDir;
 
   try {
@@ -32,6 +60,11 @@ test("resolveStateDir uses CLAUDE_PLUGIN_DATA when it is provided", () => {
       new RegExp(`^${path.join(pluginDataDir, "state").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`)
     );
   } finally {
+    if (previousAgy == null) {
+      delete process.env.PLUGIN_DATA;
+    } else {
+      process.env.PLUGIN_DATA = previousAgy;
+    }
     if (previousPluginDataDir == null) {
       delete process.env.CLAUDE_PLUGIN_DATA;
     } else {
