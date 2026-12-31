@@ -54,6 +54,10 @@ function looksLikeMissingProcessMessage(text) {
   return /not found|no running instance|cannot find|does not exist|no such process/i.test(text);
 }
 
+function looksLikeUnsupportedTaskkillMessage(text) {
+  return /operation attempted is not supported|could not be terminated/i.test(text);
+}
+
 export function terminateProcessTree(pid, options = {}) {
   if (!Number.isFinite(pid)) {
     return { attempted: false, delivered: false, method: null };
@@ -76,6 +80,18 @@ export function terminateProcessTree(pid, options = {}) {
     const combinedOutput = `${result.stderr}\n${result.stdout}`.trim();
     if (!result.error && looksLikeMissingProcessMessage(combinedOutput)) {
       return { attempted: true, delivered: false, method: "taskkill", result };
+    }
+
+    if (!result.error && looksLikeUnsupportedTaskkillMessage(combinedOutput)) {
+      try {
+        killImpl(pid);
+        return { attempted: true, delivered: true, method: "kill", result };
+      } catch (error) {
+        if (error?.code === "ESRCH") {
+          return { attempted: true, delivered: false, method: "taskkill", result };
+        }
+        throw error;
+      }
     }
 
     if (result.error?.code === "ENOENT") {

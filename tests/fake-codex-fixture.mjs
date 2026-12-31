@@ -233,7 +233,11 @@ function structuredReviewPayload(prompt) {
 }
 
 function taskPayload(prompt, resume) {
-  if (prompt.includes("<task>") && prompt.includes("Only review the work from the previous Claude turn.")) {
+  if (
+    prompt.includes("<task>") &&
+    (prompt.includes("Only review the work from the previous turn.") ||
+      prompt.includes("Only review the work from the previous Claude turn."))
+  ) {
     if (BEHAVIOR === "adversarial-clean") {
       return "ALLOW: No blocking issues found in the previous turn.";
     }

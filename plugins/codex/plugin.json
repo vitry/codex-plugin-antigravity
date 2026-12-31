@@ -1,0 +1,16 @@
+{
+  "name": "codex",
+  "displayName": "Codex Companion",
+  "version": "1.0.6",
+  "description": "Use local OpenAI Codex CLI from Antigravity as a subagent, code reviewer, and background task runner.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "vitry"
+  },
+  "repository": "https://github.com/vitry/codex-plugin-antigravity",
+  "suggestedPrompts": [
+    "/codex-setup",
+    "/codex-review",
+    "/codex-rescue investigate the failing test"
+  ]
+}

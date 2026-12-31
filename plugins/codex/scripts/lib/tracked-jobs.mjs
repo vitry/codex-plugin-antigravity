@@ -2,6 +2,7 @@ import fs from "node:fs";
 import process from "node:process";
 
 import { readJobFile, resolveJobFile, resolveJobLogFile, upsertJob, writeJobFile } from "./state.mjs";
+import { resolveActiveSessionId } from "./antigravity-session.mjs";
 
 export const SESSION_ID_ENV = "CODEX_COMPANION_SESSION_ID";
 
@@ -59,7 +60,9 @@ export function createJobLogFile(workspaceRoot, jobId, title) {
 
 export function createJobRecord(base, options = {}) {
   const env = options.env ?? process.env;
-  const sessionId = env[options.sessionIdEnv ?? SESSION_ID_ENV];
+  const sessionId =
+    env[options.sessionIdEnv ?? SESSION_ID_ENV] ??
+    (base.workspaceRoot ? resolveActiveSessionId(base.workspaceRoot, env) : null);
   return {
     ...base,
     createdAt: nowIso(),
